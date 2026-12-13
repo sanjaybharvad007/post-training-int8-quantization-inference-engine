@@ -163,3 +163,39 @@ The last conv layer holds 77% of the parameters (18,432 of 23,824 weights) and i
 ![Calibration set size](results/figures/fig5_calibration_size.png)
 
 At 8 bits every method gives 98.2–98.5% with anything from 1 to 247 calibration images. At 4 bits accuracy stays between 96.0% and 96.8% with no trend. On a dataset this uniform, one image already shows the range of every tensor. I would not expect that to carry over to varied natural images.
+
+### 4.5 Speed
+
+The figure at the top of the page. Billions of multiply-adds per second on one thread, for a 3×3 convolution with C channels in and out on a 16×16 image; median of seven passes.
+
+| Channels | Weights, float / int8 | Kernel | Float | Int8 | Int8 / float |
+|---:|---:|---|---:|---:|---:|
+| 16 | 9 kB / 2 kB | plain C | 2.8 | 16.5 | 5.9× |
+| | | AVX2 | 17.6 | 13.7 | 0.78× |
+| | | AVX-512 | 20.7 | 16.9 | 0.82× |
+| 32 | 36 kB / 9 kB | plain C | 2.6 | 35.4 | 14× |
+| | | AVX2 | 23.4 | 20.9 | 0.90× |
+| | | AVX-512 | 28.3 | 37.4 | 1.32× |
+| 64 | 144 kB / 36 kB | plain C | 2.2 | 48.5 | 22× |
+| | | AVX2 | 21.8 | 24.7 | 1.13× |
+| | | AVX-512 | 28.5 | 58.5 | 2.05× |
+| 128 | 576 kB / 144 kB | plain C | 2.0 | 49.4 | 24× |
+| | | AVX2 | 22.9 | 26.1 | 1.14× |
+| | | AVX-512 | 30.7 | 77.6 | 2.53× |
+| 256 | 2,304 kB / 576 kB | plain C | 1.9 | 43.7 | 24× |
+| | | AVX2 | 14.3 (8.9–14.6) | 28.0 | 1.95× (1.91–3.17) |
+| | | AVX-512 | 13.4 (13.1–15.6) | 95.7 | 7.2× (6.2–7.2) |
+
+Three separate effects are mixed together in the usual claim that integer inference is faster.
+
+**The compiler.** In plain C the float kernel runs at 2 to 3 billion multiply-adds per second and the integer one at up to 49. The C standard does not let the compiler reorder a floating-point sum, so the float loop stays scalar unless `-ffast-math` is given; the integer loop has no such rule and is vectorized automatically. Compare a naive float loop with an integer loop and the result is a 20× "speedup" that says nothing about integers.
+
+**The arithmetic.** With both kernels hand-vectorized the same way, AVX2 integer is 10–22% slower than float at 16 and 32 channels and 13–14% faster at 64 and 128. AVX2 has no instruction that multiplies bytes into 32-bit sums exactly, so the kernel widens to 16 bits first and gets 16 products per instruction against float's 8, minus the widening. VNNI has that instruction and does 64 per instruction: 1.3× at 32 channels, 2.0× at 64, 2.5× at 128. At 16 channels the dot products are short (144 numbers) and integer loses on both instruction sets.
+
+**The memory.** At 256 channels the float kernels drop from 23–31 to about 14 while the VNNI kernel rises to 96. The float weights are 2.3 MB and this machine's L2 cache is 2 MB per core; the 8-bit weights are 576 kB. That is consistent with the float kernel becoming limited by memory traffic while the integer kernel still runs from cache. I did not confirm it with hardware counters.
+
+Notably, the compiler's own vectorization of the plain integer loop (35–49) beats my AVX2 intrinsics (21–28) from 32 channels up: with `-march=native` it is free to use the 512-bit registers that the AVX2 version by definition does not.
+
+**On the digit network itself** the three conv layers take 32 µs per image in float (AVX-512) and 36 µs in 8-bit, so the integer version is slightly slower. The network is tiny, its first layer has one input channel (a dot product of length 9), its widest layer has 32 inputs, and everything fits in cache. Quantization made this model 4× smaller and no faster.
+
+---
