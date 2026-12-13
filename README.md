@@ -51,3 +51,53 @@ There is no GPU here. The kernels are CPU SIMD, written in C, and every number b
 | 11 | **On the small network itself, 8-bit is 4× smaller and not faster**: 36 µs per image against 32 µs for float. | §4.5 |
 
 ---
+
+## 2. How it works
+
+```
+trained network        fold            calibrate            convert               run
+conv + batch norm  ->  conv with   ->  one clipping     ->  int8 weights,     ->  C kernels:
++ ReLU, in float       bias, ReLU      threshold per        int32 bias,           plain C, AVX2,
+                                       tensor               integer rescale       AVX-512 VNNI
+```
+
+**Fold** (`ptq/graph.py`). At inference a batch-norm layer is a fixed scale and shift per channel, so it is multiplied into the convolution before it and disappears.
+
+**Calibrate** (`ptq/calibrate.py`). Each activation tensor needs one number, the clipping threshold T: values in [0, T] are spread over the available integers and anything larger is clipped. Four ways to choose it from sample images:
+
+| Method | Threshold |
+|---|---|
+| minmax | the largest value seen |
+| percentile | the 99.9th percentile |
+| mse | the T with the smallest mean squared rounding-plus-clipping error |
+| entropy | the T whose quantized histogram has the smallest KL divergence from the original (the approach TensorRT's entropy calibrator made standard) |
+
+**Convert** (`ptq/quantize.py`). Activations are unsigned with zero mapped to zero. Weights are signed and symmetric, with one scale per output channel or one per layer. A convolution is then
+
+```
+acc = sum(x_q * w_q) + b_q                                  exact, 32-bit
+y_q = clamp((acc * mult + 2^(shift-1)) >> shift, 0, 2^bits - 1)
+```
+
+where `mult / 2^shift` approximates `s_in * s_w / s_out` to 31 bits. The clamp at zero is the ReLU. After the input is quantized, inference uses no floating point.
+
+**Run** (`kernel/qkernels.c`). For each output pixel the 3×3×C input patch is copied into a contiguous buffer and each output channel is one dot product of length 9·C. The float and integer kernels share that structure, so timing one against the other compares the arithmetic and the memory footprint and nothing else. Each exists in three versions:
+
+| Version | Float | Integer |
+|---|---|---|
+| plain C | scalar loop, compiler's choice | scalar loop, compiler's choice |
+| AVX2 | 8 fused multiply-adds per instruction, 4 accumulators | widen to 16 bits, `madd_epi16`: 16 products per instruction, exact |
+| AVX-512 | 16 per instruction, 4 accumulators | VNNI `dpbusd`: 64 products per instruction, exact |
+
+The integer kernels are checked bit for bit against a numpy reference that uses 64-bit integers.
+
+---
+
+## 3. Setup
+
+- **Data**: the 1,797 handwritten digits (8×8 pixels) that ship with scikit-learn. Per seed: 1,100 for training, 247 for calibration, 450 for testing. Calibration images are used for nothing else.
+- **Network**: conv(1→16) → conv(16→32) → max-pool → conv(32→64) → global average → linear(64→10), each conv followed by batch norm and ReLU. 23,946 parameters after folding.
+- **Seeds**: five. Each seed is a different split and a separately trained network. Accuracy cells are the mean with the lowest and highest in brackets. One test image is 0.22 percentage points.
+- **Machine**: 2 cores of an Intel Xeon at 2.3 GHz with AVX-512 and VNNI, 2 MB of L2 cache per core, gcc 13.3 with `-O3 -march=native`, one thread. The machine is shared, so speed is the median of seven timing passes with the range shown.
+
+---
