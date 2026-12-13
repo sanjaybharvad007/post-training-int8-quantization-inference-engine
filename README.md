@@ -199,3 +199,30 @@ Notably, the compiler's own vectorization of the plain integer loop (35–49) be
 **On the digit network itself** the three conv layers take 32 µs per image in float (AVX-512) and 36 µs in 8-bit, so the integer version is slightly slower. The network is tiny, its first layer has one input channel (a dot product of length 9), its widest layer has 32 inputs, and everything fits in cache. Quantization made this model 4× smaller and no faster.
 
 ---
+
+## 5. What did not work
+
+- **Entropy calibration, first version.** Written from the published description of the algorithm, it gave 88% at 8 bits on the first network I tried and 10% at 5 bits. Printing the thresholds showed it clipping conv outputs at a quarter of their maximum. The cause: after a ReLU about half the values are exactly zero, so the first histogram bin holds half the mass. Any candidate threshold that merges neighbouring bins smears that spike across them, which scores as a huge divergence, so the search prefers the smallest threshold, where no bins are merged. Exact zeros are represented exactly at any threshold and carry no information about where to clip; leaving them out fixes it. Both versions are in the code and in the table (§4.1), and a test pins the difference.
+- **Calibration methods were expected to differ.** They do not, on this network, at any width (§4.1). The task is too easy to separate them.
+- **More calibration data was expected to help.** It does not (§4.4).
+- **AVX2 integer was expected to be clearly faster than AVX2 float.** It is between 22% slower and 14% faster while the weights fit in cache (§4.5).
+- **Masked tail loads.** The digit network's layers have dot products of length 9, 144 and 288, so I expected the scalar loop that finishes each vectorized dot product to matter and replaced it with one masked AVX-512 instruction. Throughput did not change (16 channels: 13.6 before, 12.5 after; digit network 52.1 µs before, 52.5 after, single timing runs).
+- **The rescale, first version.** The multiply-shift-clamp ran inside the loop over output channels, after each dot product, with 64-bit scalar arithmetic. Collecting the 32-bit sums first and rescaling them in a second loop lets the compiler vectorize it. AVX-512 integer throughput at 64 channels went from about 35 to about 54, and the digit network from 52.5 to 38.7 µs per image. (Single timing runs, before buffers were aligned.)
+- **The benchmark, first version.** Repeating the speed experiment gave different answers: the AVX-512 float kernel at 128 channels measured 31 in one process and 15 in the next, each stable within its process. numpy does not promise where an array starts, and a 64-byte load that straddles two cache lines is slower. The kernels' scratch buffers and outputs, and the benchmark's inputs, are now aligned to 64 bytes, and four fresh processes agree to within a few percent everywhere except the memory-bound 256-channel float case.
+
+---
+
+## 6. Limitations
+
+- **No GPU.** Nothing here is CUDA and nothing was compared against TensorRT. The quantization pipeline matches what a GPU engine does; the kernels and all speed numbers are CPU.
+- **A very small problem.** 1,797 images of 8×8 pixels, a 24k-parameter network, 450 test images per seed. Results about calibration methods and calibration set size in particular should not be assumed to hold for large models on natural images, where they are known to matter more.
+- **The float baseline is my own kernel**, with the same simple structure as the integer one. Neither does cache blocking across pixels or channels, and neither is close to an optimized library such as oneDNN. The comparison is float against integer under equal effort, not against the state of the art.
+- **The entropy calibrator follows the published description**, not TensorRT's source, which is not public. I have not checked it against TensorRT's output.
+- **Post-training only.** No quantization-aware training, no bias correction, no cross-layer equalization.
+- **Narrow operator set.** 3×3 convolutions with stride 1, ReLU, 2×2 max-pool, global average, one linear layer. Activations are unsigned with no zero-point, which is only valid after a ReLU.
+- **Only the convolutions are in C.** Pooling, averaging and the classifier run in numpy, and the speed numbers cover the conv layers only.
+- **Shared two-core virtual machine.** Timing varies between passes, most for float at 256 channels (8.9–14.6 on AVX2).
+- **x86 only in practice.** On a machine without AVX2 the library builds and the tests pass through the plain C path, but I have not built or run it on ARM.
+- **Five seeds**, ranges shown, no significance tests.
+
+---
