@@ -101,3 +101,65 @@ The integer kernels are checked bit for bit against a numpy reference that uses 
 - **Machine**: 2 cores of an Intel Xeon at 2.3 GHz with AVX-512 and VNNI, 2 MB of L2 cache per core, gcc 13.3 with `-O3 -march=native`, one thread. The machine is shared, so speed is the median of seven timing passes with the range shown.
 
 ---
+
+## 4. Results
+
+Full tables: [`results/tables.md`](results/tables.md).
+
+### 4.1 Accuracy by calibration method and bit width
+
+![Accuracy by calibration method](results/figures/fig1_accuracy.png)
+
+Float accuracy: 98.5% (98.2–98.9).
+
+| Method | 8 bits | 6 bits | 5 bits | 4 bits | 3 bits |
+|---|---:|---:|---:|---:|---:|
+| minmax | 98.4 (97.8–99.1) | 98.1 (97.8–98.4) | 98.3 (97.8–98.9) | 96.3 (93.1–98.0) | 72.8 (62.2–88.0) |
+| percentile | 98.3 (97.8–98.7) | 98.0 (97.8–98.4) | 98.1 (97.3–99.3) | 96.4 (94.4–97.8) | 74.7 (63.6–90.4) |
+| mse | 98.5 (97.8–99.1) | 98.1 (97.8–98.7) | 98.2 (97.6–99.3) | 96.5 (94.7–97.8) | 74.4 (61.6–89.3) |
+| entropy | 98.4 (98.0–98.7) | 98.1 (97.8–98.4) | 98.3 (97.3–99.3) | 96.4 (95.1–97.6) | 73.9 (61.3–91.8) |
+| entropy, zeros left in | 73.3 (42.9–95.6) | 86.4 (46.7–96.9) | 79.6 (10.7–97.3) | 77.0 (10.7–97.1) | 10.0 (8.2–11.3) |
+
+- **Down to 5 bits nothing is lost**, whichever of the four sound methods is used. The four differ by less than their spread across seeds at every width, so this experiment cannot rank them.
+- **At 4 bits about 2 points go, at 3 bits about 24.**
+- **The fifth row is the same entropy algorithm with one line different**, and it is the only way I found to lose accuracy at 8 bits. See §5.
+
+The parameter file shrinks from 95,784 to 24,872 bytes (3.85×; not quite 4× because biases stay 32-bit and each channel gains a multiplier and a shift).
+
+### 4.2 Weight granularity, and weights against activations
+
+![Granularity](results/figures/fig2_granularity.png)
+
+| Bits | Scale per channel | Scale per layer | Only weights at this width | Only activations at this width |
+|---:|---:|---:|---:|---:|
+| 8 | 98.5 (97.8–99.1) | 98.4 (98.2–98.7) | 98.5 (97.8–99.1) | 98.5 (97.8–99.1) |
+| 5 | 98.2 (97.6–99.3) | 97.6 (96.9–98.2) | 98.1 (97.6–98.9) | 98.2 (97.8–98.7) |
+| 4 | 96.5 (94.7–97.8) | 87.8 (81.3–93.1) | 96.9 (95.6–98.2) | 98.1 (97.6–98.7) |
+| 3 | 74.4 (61.6–89.3) | 57.0 (50.4–73.8) | 79.0 (68.7–94.9) | 97.4 (96.4–98.2) |
+
+With one scale for a whole layer, the channel with the largest weights sets the step size for all of them, and channels with small weights are left with a handful of levels. After batch-norm folding the largest channel range in a layer is on average 2.5 times the smallest (up to 3.9). At 8 bits there are levels to spare and it does not matter. At 4 bits it costs 9 points.
+
+Activations are far more tolerant than weights on this network: 3-bit activations with 8-bit weights still give 97.4%.
+
+### 4.3 Which layers are sensitive
+
+![Sensitivity](results/figures/fig3_sensitivity.png)
+
+One part of the network at 3 bits, everything else at 8:
+
+| Part cut to 3 bits | Accuracy | Lost |
+|---|---:|---:|
+| nothing | 98.5 | |
+| conv1 weights | 89.7 (82.7–94.2) | 8.8 |
+| conv2 weights | 92.9 (88.2–95.6) | 5.6 |
+| conv3 weights | 98.4 (97.6–99.3) | 0.1 |
+| classifier weights | 98.3 (98.0–98.7) | 0.2 |
+| any one activation tensor | 97.9–98.2 | 0.3–0.6 |
+
+The last conv layer holds 77% of the parameters (18,432 of 23,824 weights) and is almost indifferent to precision; the first holds 144 weights and is the most fragile. A mixed-precision assignment would spend its bits in the opposite order to where the bytes are, which is the good case.
+
+### 4.4 Calibration set size
+
+![Calibration set size](results/figures/fig5_calibration_size.png)
+
+At 8 bits every method gives 98.2–98.5% with anything from 1 to 247 calibration images. At 4 bits accuracy stays between 96.0% and 96.8% with no trend. On a dataset this uniform, one image already shows the range of every tensor. I would not expect that to carry over to varied natural images.
