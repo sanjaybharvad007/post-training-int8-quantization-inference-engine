@@ -226,3 +226,69 @@ Notably, the compiler's own vectorization of the plain integer loop (35–49) be
 - **Five seeds**, ranges shown, no significance tests.
 
 ---
+
+## 7. Reproducing
+
+Requirements: a C compiler, Python 3.10+, and `pip install -r requirements.txt`.
+
+```bash
+make kernel                              # build kernel/libqkernels.so
+make test                                # 19 tests, about 5 seconds
+python3 scripts/quantize_demo.py --bits 4 --per-layer
+python3 scripts/run_experiments.py       # all six experiments, about 3.5 minutes
+python3 scripts/report.py                # figures and tables
+```
+
+The five trained networks are stored in `results/models/` (96 kB each) so that the experiments start from the same weights; delete that folder to retrain them (about 15 seconds each on one core). Accuracy results should reproduce exactly from the stored networks. Speed results depend on the machine.
+
+---
+
+## 8. Repository layout
+
+```
+kernel/
+  qkernels.c         float and integer 3x3 conv: plain C, AVX2, AVX-512 VNNI
+ptq/
+  data.py            digits, split by seed
+  model.py           the network and its training (PyTorch)
+  graph.py           batch-norm folding, float inference, reference convolution
+  calibrate.py       minmax, percentile, mse, entropy
+  quantize.py        conversion to integers, integer-only inference
+  kernels.py         ctypes bindings for the C library
+  zoo.py             trained networks on disk
+scripts/
+  run_experiments.py six experiments -> results/results.json
+  report.py          figures and tables
+  quantize_demo.py   quantize one network and print the outcome
+tests/               19 tests
+results/             measurements, tables, figures, trained networks
+docs/
+  DESIGN.md          the arithmetic, and why each choice was made
+  EXPERIMENT_LOG.md  what was tried, in order
+```
+
+---
+
+## 9. Testing
+
+- **Folding** leaves the network's output unchanged (to 1e-4) with non-trivial batch-norm statistics.
+- **Float C kernels** match a numpy reference in all three versions, for channel counts that exercise every vector width and tail.
+- **Integer C kernels** are bit-exact against a 64-bit integer reference with inputs at their extremes (0, 255, ±127), for ten channel counts from 1 to 100, in all three versions.
+- **Fixed-point multiplier** represents the real number to 1e-8, and rescaling rounds to nearest and clamps.
+- **Weight quantization** error is at most half a step.
+- **Calibration** thresholds are ordered as they should be, and the naive entropy variant clips far more on half-zero data.
+- **End to end**: the 8-bit network is within one point of float; the C engine equals the reference on real networks at 8, 5 and 3 bits; mixed bit widths per layer work.
+
+---
+
+## 10. References
+
+- Jacob, Kligys, Chen, Zhu, Tang, Howard, Adam, Kalenichenko. *Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference.* CVPR 2018. [arXiv:1712.05877](https://arxiv.org/abs/1712.05877)
+- Migacz. *8-bit Inference with TensorRT.* NVIDIA GPU Technology Conference, 2017.
+- Krishnamoorthi. *Quantizing Deep Convolutional Networks for Efficient Inference: A Whitepaper.* 2018. [arXiv:1806.08342](https://arxiv.org/abs/1806.08342)
+- Wu, Judd, Zhang, Isaev, Micikevicius. *Integer Quantization for Deep Learning Inference: Principles and Empirical Evaluation.* NVIDIA, 2020. [arXiv:2004.09602](https://arxiv.org/abs/2004.09602)
+- Nagel, Fournarakis, Amjad, Bondarenko, van Baalen, Blankevoort. *A White Paper on Neural Network Quantization.* 2021. [arXiv:2106.08295](https://arxiv.org/abs/2106.08295)
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
